@@ -11,7 +11,7 @@ from importlib.metadata import version
 
 import chemomer
 
-ENGINE_SEMVER = r"1\.1\.10"
+ENGINE_SEMVER = r"1\.1\.18"
 
 WATER = "\n".join(
     [
