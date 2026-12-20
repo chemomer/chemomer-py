@@ -22,5 +22,8 @@ Engine = "https://github.com/chemomer/chemomer"
 [tool.maturin]
 # The extension-module side of pyo3: the wheel never links libpython
 # (the interpreter supplies it), so the artifact stays portable.
-features = ["pyo3/extension-module"]
+# abi3-py310: one wheel per platform serves every CPython >= 3.10
+# (requires-python above), so the wheel matrix is per-platform, not
+# per-interpreter.
+features = ["pyo3/extension-module", "pyo3/abi3-py310"]
 module-name = "chemomer"
