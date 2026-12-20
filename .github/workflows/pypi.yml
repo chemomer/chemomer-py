@@ -1,10 +1,11 @@
 # The Python binding (pyo3) — build, test, and the gated publish path.
 #
 # Dispatch-only: nothing runs on push or PR. A bare dispatch builds the
-# wheel + sdist and runs the smoke test. Publishing is doubly gated —
-# an explicit `publish` dispatch input AND the PyPI trusted-publisher
-# registration for project "chemomer" with repository chemomer/chemomer-py,
-# workflow pypi.yml, no environment.
+# full wheel matrix (wheels.yml: one abi3 wheel per platform) plus the
+# sdist. Publishing is doubly gated — an explicit `publish` dispatch
+# input AND the PyPI trusted-publisher registration for project
+# "chemomer" with repository chemomer/chemomer-py, workflow pypi.yml,
+# no environment.
 
 name: PyPI
 
@@ -25,7 +26,10 @@ permissions:
   contents: read
 
 jobs:
-  build-test:
+  wheels:
+    uses: ./.github/workflows/wheels.yml
+
+  sdist:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -33,16 +37,17 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - run: pip install maturin
-      - run: maturin build --release --out dist
       - run: maturin sdist --out dist
-      - run: pip install --no-index --find-links dist chemomer
-      - run: python scripts/smoke_py.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
 
   publish:
     if: inputs.publish
-    needs: build-test
+    needs: [wheels, sdist]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -61,11 +66,13 @@ jobs:
             exit 1
           fi
           echo "Publishing $actual"
-      - uses: actions/setup-python@v5
+      - uses: actions/download-artifact@v4
         with:
-          python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
-      - run: pip install maturin
-      - run: maturin build --release --out dist
-      - run: maturin sdist --out dist
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
