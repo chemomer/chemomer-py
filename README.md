@@ -16,6 +16,17 @@ by the shared oracle corpus) lives in the chemomer repo and lands here
 as a Cargo git dependency; this repo owns only the pyo3 surface and
 the packaging.
 
+## Install
+
+```bash
+pip install chemomer
+```
+
+Precompiled wheels ship for every supported platform — one
+`cp310-abi3` wheel per platform serves every CPython >= 3.10:
+manylinux x86_64/aarch64, musllinux aarch64, macOS universal2, and
+Windows amd64/arm64. No Rust toolchain is needed.
+
 ## Build and test
 
 ```bash
