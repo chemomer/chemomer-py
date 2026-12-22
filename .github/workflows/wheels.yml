@@ -2,15 +2,16 @@ name: Wheels
 
 # Builds one release wheel per platform — the pyo3 extension is abi3
 # (cp310-abi3: one wheel serves every CPython >= 3.10, the package's
-# requires-python floor) — smokes the installed wheel on the platform
-# that built it, and uploads the wheels as workflow artifacts.
-# Publishing to PyPI is the separate, owner-gated path (pypi.yml).
+# requires-python floor) — smokes the installed wheel, and uploads the
+# wheels as workflow artifacts. Publishing to PyPI is the separate,
+# owner-gated path (pypi.yml).
 #
-# The platform matrix follows the parsanol-python shape: native runners
-# where they exist (ubuntu x86_64 + aarch64, macOS universal2, Windows
-# amd64 + arm64 + x86), the musllinux leg on the arm runner, and
-# QEMU-emulated Linux legs for the cross-arch targets (ppc64le, s390x,
-# armv7l, riscv64). Every platform smokes the installed wheel.
+# The 14-wheel matrix matches semalume-py / plurimath-py /
+# parsanol-python: manylinux2014 x86_64/i686/aarch64/armv7l/ppc64le/
+# s390x, musllinux_1_2 x86_64/i686/aarch64/armv7l, macOS universal2,
+# and Windows win32/amd64/arm64. maturin-action drives the Linux legs
+# in the pinned manylinux/musllinux containers (QEMU for the foreign
+# arches where the runner is not the target).
 
 on:
   workflow_dispatch:
@@ -32,145 +33,177 @@ concurrency:
 
 jobs:
   build:
-    name: Wheel ${{ matrix.dist }}
+    name: Build ${{ matrix.dist }} wheel
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            dist: manylinux-x86_64
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            dist: manylinux-aarch64
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            manylinux: musllinux_1_2
-            dist: musllinux-aarch64
-            # a musllinux wheel installs on musl Python only
-            smoke: alpine:3.20
-          - os: macos-15
-            target: universal2-apple-darwin
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            dist: macos-universal
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
-            dist: win-amd64
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            dist: win-arm64
-          - os: windows-2022
-            target: i686-pc-windows-msvc
-            dist: win-x86
-            # 32-bit Python on the x64 runner: the win32 wheel's smoke
-            python_arch: x86
+          # Linux GNU (manylinux2014) — maturin-action containers.
+          - { os: ubuntu-22.04, target: x86_64, manylinux: auto, dist: manylinux-x86_64, python_arch: host }
+          - { os: ubuntu-22.04, target: x86, manylinux: auto, dist: manylinux-i686, python_arch: host }
+          - { os: ubuntu-22.04, target: aarch64, manylinux: auto, dist: manylinux-aarch64, python_arch: host }
+          - { os: ubuntu-22.04, target: armv7, manylinux: auto, dist: manylinux-armv7l, python_arch: host }
+          - { os: ubuntu-22.04, target: ppc64le, manylinux: auto, dist: manylinux-ppc64le, python_arch: host }
+          - { os: ubuntu-22.04, target: s390x, manylinux: auto, dist: manylinux-s390x, python_arch: host }
+          # Linux musl (musllinux_1_2) — rust-musl-cross containers.
+          - { os: ubuntu-22.04, target: x86_64, manylinux: musllinux_1_2, dist: musllinux-x86_64, python_arch: host }
+          - { os: ubuntu-22.04, target: x86, manylinux: musllinux_1_2, dist: musllinux-i686, python_arch: host }
+          - { os: ubuntu-22.04, target: aarch64, manylinux: musllinux_1_2, dist: musllinux-aarch64, python_arch: host }
+          - { os: ubuntu-22.04, target: armv7, manylinux: musllinux_1_2, dist: musllinux-armv7l, python_arch: host }
+          # macOS universal2 (arm64 + x86_64 in one wheel).
+          - { os: macos-15, target: universal2, dist: macos-universal, python_arch: host }
+          # Windows (MSVC).
+          - { os: windows-2022, target: x64, python_arch: x64, dist: win-amd64 }
+          - { os: windows-2022, target: x86, python_arch: x86, dist: win-x86 }
+          - { os: windows-11-arm, target: aarch64, python_arch: arm64, dist: win-arm64 }
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_targets || matrix.target }}
+
       - uses: actions/setup-python@v5
+        if: matrix.python_arch == 'host'
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-python@v5
+        if: matrix.python_arch != 'host'
         with:
           python-version: '3.12'
           architecture: ${{ matrix.python_arch }}
+
       - name: Build the wheel
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
-          args: --release --out dist --find-interpreter
-      - name: Smoke the installed wheel
-        shell: bash
-        run: |
-          wheel=$(ls "$GITHUB_WORKSPACE"/dist/*.whl)
-          if [ -n "${{ matrix.smoke }}" ]; then
-            # a musllinux wheel installs on musl Python only: smoke it in
-            # the alpine arm64 container
-            docker run --rm --platform linux/arm64 \
-              -v "$GITHUB_WORKSPACE":/io -w /io "${{ matrix.smoke }}" sh -c '
-                set -e
-                apk add -q python3 py3-pip
-                PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q dist/*.whl
-                PIP_BREAK_SYSTEM_PACKAGES=1 python3 scripts/smoke_py.py
-              '
-            exit $?
-          fi
-          python -m pip install "$wheel"
-          cd "$RUNNER_TEMP"
-          python "$GITHUB_WORKSPACE/scripts/smoke_py.py"
+          args: --release --out dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.dist }}
           path: dist/*.whl
           if-no-files-found: error
 
-  # -- QEMU-emulated Linux legs ------------------------------------------
-  # The emulated host IS the target (the parsanol-python / leptris-py
-  # pattern): the toolchain installs inside the container, maturin
-  # builds natively for the emulated arch, and the installed wheel
-  # smokes there. ppc64le/s390x ride the manylinux_2_28 images;
-  # armv7l and riscv64 are musl-only (the armv7-musl rust std cannot
-  # produce cdylibs and rustup 404s on the triple — Alpine's own rust
-  # package is dylib-capable; the glibc riscv64 images left quay).
-  build-emulated:
-    name: Wheel ${{ matrix.dist }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    continue-on-error: ${{ matrix.allow_fail == true }}
+  # -- smoke: install the built wheel on a native runner -------------------
+  smoke:
+    name: Smoke (${{ matrix.name }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: linux/ppc64le
-            image: quay.io/pypa/manylinux_2_28_ppc64le:2026.11.07-1
-            dist: manylinux-ppc64le
-          - arch: linux/s390x
-            image: quay.io/pypa/manylinux_2_28_s390x:2026.11.07-1
-            dist: manylinux-s390x
-          - arch: linux/arm/v7
-            image: quay.io/pypa/musllinux_1_2_armv7l:2026.11.07-1
-            dist: musllinux-armv7l
-            alpine_rust: true
-            allow_fail: true # green-watch first
-          - arch: linux/riscv64
-            image: quay.io/pypa/musllinux_1_2_riscv64:latest
-            dist: musllinux-riscv64
-            allow_fail: true # rustc under qemu-riscv64: runtime unobserved
+          - { name: manylinux-x86_64, runner: ubuntu-22.04, artifact: wheels-manylinux-x86_64, arch: host }
+          - { name: manylinux-aarch64, runner: ubuntu-24.04-arm, artifact: wheels-manylinux-aarch64, arch: host }
+          - { name: macos-arm64, runner: macos-15, artifact: wheels-macos-universal, arch: host }
+          - { name: macos-x86_64, runner: macos-15-intel, artifact: wheels-macos-universal, arch: host }
+          - { name: windows-x64, runner: windows-2022, artifact: wheels-win-amd64, arch: x64 }
+          - { name: windows-x86, runner: windows-2022, artifact: wheels-win-x86, arch: x86 }
+          - { name: windows-arm64, runner: windows-11-arm, artifact: wheels-win-arm64, arch: arm64 }
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v5
+        if: matrix.arch == 'host'
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-python@v5
+        if: matrix.arch != 'host'
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+
+      - name: Install the wheel and smoke
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install dist/*.whl
+          python scripts/smoke_py.py
+
+  # -- smoke: the musllinux wheels install on musl distros only ------------
+  smoke-musl:
+    name: Smoke (${{ matrix.name }})
+    needs: build
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: musllinux-x86_64, artifact: wheels-musllinux-x86_64, platform: linux/amd64 }
+          - { name: musllinux-aarch64, artifact: wheels-musllinux-aarch64, platform: linux/arm64 }
+          - { name: musllinux-i686, artifact: wheels-musllinux-i686, platform: linux/386 }
+          - { name: musllinux-armv7l, artifact: wheels-musllinux-armv7l, platform: linux/arm/v7 }
+    steps:
+      - uses: actions/checkout@v7
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
         with:
           platforms: all
-      - name: Build and smoke the wheel inside the emulated container
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+
+      - name: Install and smoke inside Alpine
         run: |
-          docker run --rm --platform "${{ matrix.arch }}" \
+          docker run --rm --platform "${{ matrix.platform }}" \
+            -v "$GITHUB_WORKSPACE":/io -w /io alpine:3.20 sh -c '
+              apk add -q python3 py3-pip &&
+              PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q dist/*.whl &&
+              PIP_BREAK_SYSTEM_PACKAGES=1 python3 scripts/smoke_py.py
+            '
+
+  # -- smoke: the manylinux cross legs inside their manylinux containers ----
+  # A manylinux2014 (glibc 2.17) wheel runs on a glibc >= 2.28 userland:
+  # the pypa manylinux_2_28/2_31 images run it natively, QEMU emulates
+  # the non-host arches (armv7l has no manylinux_2_28 image — 2_31).
+  smoke-cross:
+    name: Smoke (${{ matrix.name }})
+    needs: build
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: manylinux-i686, artifact: wheels-manylinux-i686, platform: linux/386, image: 'quay.io/pypa/manylinux_2_28_i686:2026.11.07-1' }
+          - { name: manylinux-armv7l, artifact: wheels-manylinux-armv7l, platform: linux/arm/v7, image: 'quay.io/pypa/manylinux_2_31_armv7l:2026.11.07-1' }
+          - { name: manylinux-ppc64le, artifact: wheels-manylinux-ppc64le, platform: linux/ppc64le, image: 'quay.io/pypa/manylinux_2_28_ppc64le:2026.11.07-1' }
+          - { name: manylinux-s390x, artifact: wheels-manylinux-s390x, platform: linux/s390x, image: 'quay.io/pypa/manylinux_2_28_s390x:2026.11.07-1' }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: all
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+
+      - name: Install and smoke inside the manylinux container
+        run: |
+          docker run --rm --platform "${{ matrix.platform }}" \
             -v "$GITHUB_WORKSPACE":/io -w /io \
             "${{ matrix.image }}" \
             bash -c '
               set -e
-              # the manylinux/musllinux images keep their python under
-              # /opt/python/cp31x-cp31x/bin, off PATH
-              export PATH=/opt/python/cp312-cp312/bin:$PATH
-              if [ "${{ matrix.alpine_rust == true && '1' || '0' }}" = "1" ]; then
-                # Alpine ships a dylib-capable rustc for armv7-musl
-                apk add -q rust cargo curl \
-                  --repository http://dl-cdn.alpinelinux.org/alpine/edge/main \
-                  --allow-untrusted
-              else
-                curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-                  | sh -s -- -y --profile minimal
-                export PATH="$HOME/.cargo/bin:$PATH"
-              fi
-              pip install -U pip maturin
-              maturin build --release --out dist --find-interpreter
+              # the pypa images keep their pythons under /opt/python,
+              # off PATH — pick the newest >= 3.10 interpreter
+              export PATH="$(ls -d /opt/python/cp31*-cp31* 2>/dev/null | sort -V | tail -1)/bin:$PATH"
+              python -c "import sys; assert sys.version_info >= (3, 10), sys.version"
               pip install dist/*.whl
-              cd /tmp
-              python /io/scripts/smoke_py.py
+              python scripts/smoke_py.py
             '
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheels-${{ matrix.dist }}
-          path: dist/*.whl
-          if-no-files-found: error
