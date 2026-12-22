@@ -6,10 +6,11 @@ name: Wheels
 # that built it, and uploads the wheels as workflow artifacts.
 # Publishing to PyPI is the separate, owner-gated path (pypi.yml).
 #
-# The platform matrix follows the parsanol / plurimath-python shape:
-# native runners where they exist (ubuntu x86_64 + aarch64, macOS
-# universal2, Windows amd64 + arm64), the musllinux leg on the arm
-# runner, and the installed-wheel smoke on every platform.
+# The platform matrix follows the parsanol-python shape: native runners
+# where they exist (ubuntu x86_64 + aarch64, macOS universal2, Windows
+# amd64 + arm64 + x86), the musllinux leg on the arm runner, and
+# QEMU-emulated Linux legs for the cross-arch targets (ppc64le, s390x,
+# armv7l, riscv64). Every platform smokes the installed wheel.
 
 on:
   workflow_dispatch:
@@ -59,6 +60,11 @@ jobs:
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
             dist: win-arm64
+          - os: windows-2022
+            target: i686-pc-windows-msvc
+            dist: win-x86
+            # 32-bit Python on the x64 runner: the win32 wheel's smoke
+            python_arch: x86
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -67,6 +73,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          architecture: ${{ matrix.python_arch }}
       - name: Build the wheel
         uses: PyO3/maturin-action@v1
         with:
@@ -92,6 +99,76 @@ jobs:
           python -m pip install "$wheel"
           cd "$RUNNER_TEMP"
           python "$GITHUB_WORKSPACE/scripts/smoke_py.py"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.dist }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  # -- QEMU-emulated Linux legs ------------------------------------------
+  # The emulated host IS the target (the parsanol-python / leptris-py
+  # pattern): the toolchain installs inside the container, maturin
+  # builds natively for the emulated arch, and the installed wheel
+  # smokes there. ppc64le/s390x ride the manylinux_2_28 images;
+  # armv7l and riscv64 are musl-only (the armv7-musl rust std cannot
+  # produce cdylibs and rustup 404s on the triple — Alpine's own rust
+  # package is dylib-capable; the glibc riscv64 images left quay).
+  build-emulated:
+    name: Wheel ${{ matrix.dist }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    continue-on-error: ${{ matrix.allow_fail == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: linux/ppc64le
+            image: quay.io/pypa/manylinux_2_28_ppc64le:2026.11.07-1
+            dist: manylinux-ppc64le
+          - arch: linux/s390x
+            image: quay.io/pypa/manylinux_2_28_s390x:2026.11.07-1
+            dist: manylinux-s390x
+          - arch: linux/arm/v7
+            image: quay.io/pypa/musllinux_1_2_armv7l:2026.11.07-1
+            dist: musllinux-armv7l
+            alpine_rust: true
+            allow_fail: true # green-watch first
+          - arch: linux/riscv64
+            image: quay.io/pypa/musllinux_1_2_riscv64:latest
+            dist: musllinux-riscv64
+            allow_fail: true # rustc under qemu-riscv64: runtime unobserved
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: all
+      - name: Build and smoke the wheel inside the emulated container
+        run: |
+          docker run --rm --platform "${{ matrix.arch }}" \
+            -v "$GITHUB_WORKSPACE":/io -w /io \
+            "${{ matrix.image }}" \
+            bash -c '
+              set -e
+              # the manylinux/musllinux images keep their python under
+              # /opt/python/cp31x-cp31x/bin, off PATH
+              export PATH=/opt/python/cp312-cp312/bin:$PATH
+              if [ "${{ matrix.alpine_rust == true && '1' || '0' }}" = "1" ]; then
+                # Alpine ships a dylib-capable rustc for armv7-musl
+                apk add -q rust cargo curl \
+                  --repository http://dl-cdn.alpinelinux.org/alpine/edge/main \
+                  --allow-untrusted
+              else
+                curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                  | sh -s -- -y --profile minimal
+                export PATH="$HOME/.cargo/bin:$PATH"
+              fi
+              pip install -U pip maturin
+              maturin build --release --out dist --find-interpreter
+              pip install dist/*.whl
+              cd /tmp
+              python /io/scripts/smoke_py.py
+            '
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.dist }}

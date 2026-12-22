@@ -24,8 +24,9 @@ pip install chemomer
 
 Precompiled wheels ship for every supported platform — one
 `cp310-abi3` wheel per platform serves every CPython >= 3.10:
-manylinux x86_64/aarch64, musllinux aarch64, macOS universal2, and
-Windows amd64/arm64. No Rust toolchain is needed.
+manylinux x86_64/aarch64/ppc64le/s390x, musllinux
+aarch64/armv7l/riscv64, macOS universal2, and Windows
+amd64/arm64/x86. No Rust toolchain is needed.
 
 ## Build and test
 
